@@ -322,10 +322,6 @@ class ReplayAnalyzer {
                     fuel: city.fuel,
                     upkeep: city.upkeep,
                     survivalTurns,
-                    status:
-                        survivalTurns < 5
-                            ? "Critical"
-                            : "Risk",
                 });
             }
         }
@@ -444,6 +440,7 @@ class ReplayAnalyzer {
                 }
             }
 
+
             // Workerが消滅した場合、それまでのinactive区間を確定
             for (const unitId of states.keys()) {
                 if (!currentWorkers.has(unitId)) {
@@ -460,6 +457,53 @@ class ReplayAnalyzer {
         return result;
     }
 
+    getActiveWorkerCount(frameIndex, team, minInactiveTurns = 20) {
+        const totalWorkers = this.getWorkerCount(frameIndex, team);
+
+        const inactiveWorkers =
+            this.getInactiveWorkers(team, minInactiveTurns);
+
+        const inactiveIds = new Set(
+            inactiveWorkers
+                .filter(worker =>
+                    frameIndex >= worker.startTurn &&
+                    frameIndex <= worker.endTurn
+                )
+                .map(worker => worker.id)
+        );
+
+        return Math.max(
+            0,
+            totalWorkers - inactiveIds.size
+        );
+    }
+
+    getWorkerCountTimeline(minInactiveTurns = 20) {
+        const timeline = [];
+
+        for (let frameIndex = 0; frameIndex < this.frames.length; frameIndex++) {
+            timeline.push({
+                turn: frameIndex,
+
+                team0Total: this.getWorkerCount(frameIndex, 0),
+                team0Active: this.getActiveWorkerCount(
+                    frameIndex,
+                    0,
+                    minInactiveTurns
+                ),
+
+                team1Total: this.getWorkerCount(frameIndex, 1),
+                team1Active: this.getActiveWorkerCount(
+                    frameIndex,
+                    1,
+                    minInactiveTurns
+                )
+            });
+        }
+
+        return timeline;
+    }
+
     /**
      * Worker数を取得
      */
@@ -468,6 +512,7 @@ class ReplayAnalyzer {
             this.getTeamState(frameIndex, team)?.workers ?? 0
         );
     }
+
 
     /**
      * Worker数が最大だった値と最初のターン
@@ -539,6 +584,9 @@ class ReplayAnalyzer {
     analyze() {
         return {
             totalFrames: this.frames.length,
+
+            workerTimeline:
+            this.getWorkerCountTimeline(),
 
             teams: {
                 0: this.analyzeTeam(0),
@@ -649,7 +697,14 @@ function renderReplayAnalysis(result) {
     panel.innerHTML = `
         <div
             id="replay-analysis-header"
-            ...
+            style="
+                padding: 12px 16px;
+                cursor: move;
+                user-select: none;
+                font-weight: bold;
+                border-bottom: 1px solid rgba(255,255,255,0.2);
+                text-align: center;
+            "
         >
             Replay Analysis
         </div>
@@ -665,6 +720,12 @@ function renderReplayAnalysis(result) {
             ${createTeamHTML(result.teams[1])}
 
             <canvas id="research-chart" width="360" height="180"></canvas>
+            <canvas
+                id="worker-chart"
+                width="360"
+                height="180"
+                style="margin-top: 20px;"
+            ></canvas>
         </div>
     `;
     // research curve
@@ -826,6 +887,209 @@ function renderReplayAnalysis(result) {
     );
 
     ctx.restore();
+    // worker count curve
+    const workerCanvas = document.getElementById("worker-chart");
+    const workerCtx = workerCanvas.getContext("2d");
+
+    const workerTimeline = result.workerTimeline ?? [];
+
+    const workerPadding = 40;
+    const workerChartWidth =
+        workerCanvas.width - workerPadding * 2;
+    const workerChartHeight =
+        workerCanvas.height - workerPadding * 2;
+
+    const workerMaxTurn =
+        workerTimeline[workerTimeline.length - 1]?.turn ?? 0;
+
+    const workerMaxCount = Math.max(
+        ...workerTimeline.map(d => d.team0Total),
+        ...workerTimeline.map(d => d.team1Total),
+        1
+    );
+
+    const drawWorkerLine = (key, color) => {
+        workerCtx.beginPath();
+        workerCtx.strokeStyle = color;
+        workerCtx.lineWidth = 2;
+
+        workerTimeline.forEach((point, index) => {
+            const x =
+                workerPadding +
+                (point.turn / workerMaxTurn) *
+                    workerChartWidth;
+
+            const y =
+                workerCanvas.height -
+                workerPadding -
+                (point[key] / workerMaxCount) *
+                    workerChartHeight;
+
+            if (index === 0) {
+                workerCtx.moveTo(x, y);
+            } else {
+                workerCtx.lineTo(x, y);
+            }
+        });
+
+        workerCtx.stroke();
+    };
+
+    workerCtx.clearRect(
+        0,
+        0,
+        workerCanvas.width,
+        workerCanvas.height
+    );
+
+    // Team 0
+    drawWorkerLine("team0Total", "#FFD700");   // yellow
+    drawWorkerLine("team0Active", "#B8860B");  // dark yellow
+
+    // Team 1
+    drawWorkerLine("team1Total", "#1E90FF");   // blue
+    drawWorkerLine("team1Active", "#00008B");  // dark blue
+
+    // ===== Title =====
+    workerCtx.fillStyle = "white";
+    workerCtx.font = "bold 14px sans-serif";
+    workerCtx.textAlign = "center";
+
+    workerCtx.fillText(
+        "Worker Count vs Turn",
+        workerCanvas.width / 2,
+        18
+    );
+
+    // ===== X / Y Axis =====
+    workerCtx.strokeStyle = "white";
+    workerCtx.lineWidth = 1;
+
+    workerCtx.beginPath();
+
+    workerCtx.moveTo(
+        workerPadding,
+        workerPadding
+    );
+
+    workerCtx.lineTo(
+        workerPadding,
+        workerCanvas.height - workerPadding
+    );
+
+    workerCtx.lineTo(
+        workerCanvas.width - workerPadding,
+        workerCanvas.height - workerPadding
+    );
+
+    workerCtx.stroke();
+
+    // ===== X Axis Ticks =====
+    workerCtx.fillStyle = "white";
+    workerCtx.font = "10px sans-serif";
+    workerCtx.textAlign = "center";
+
+    const workerXTickStep = 50;
+
+    for (
+        let turn = 0;
+        turn <= workerMaxTurn;
+        turn += workerXTickStep
+    ) {
+        const x =
+            workerPadding +
+            (turn / workerMaxTurn) *
+                workerChartWidth;
+
+        workerCtx.beginPath();
+
+        workerCtx.moveTo(
+            x,
+            workerCanvas.height - workerPadding
+        );
+
+        workerCtx.lineTo(
+            x,
+            workerCanvas.height - workerPadding + 4
+        );
+
+        workerCtx.stroke();
+
+        workerCtx.fillText(
+            turn.toString(),
+            x,
+            workerCanvas.height -
+                workerPadding +
+                14
+        );
+    }
+
+    // ===== Y Axis Ticks =====
+    workerCtx.textAlign = "right";
+
+    const workerYTickStep = 5;
+
+    for (
+        let count = 0;
+        count <= workerMaxCount;
+        count += workerYTickStep
+    ) {
+        const y =
+            workerCanvas.height -
+            workerPadding -
+            (count / workerMaxCount) *
+                workerChartHeight;
+
+        workerCtx.beginPath();
+
+        workerCtx.moveTo(
+            workerPadding - 4,
+            y
+        );
+
+        workerCtx.lineTo(
+            workerPadding,
+            y
+        );
+
+        workerCtx.stroke();
+
+        workerCtx.fillText(
+            count.toString(),
+            workerPadding - 7,
+            y + 3
+        );
+    }
+
+    // ===== X Axis Label =====
+    workerCtx.textAlign = "center";
+    workerCtx.font = "11px sans-serif";
+
+    workerCtx.fillText(
+        "Turn",
+        workerCanvas.width / 2,
+        workerCanvas.height - 3
+    );
+
+    // ===== Y Axis Label =====
+    workerCtx.save();
+
+    workerCtx.translate(
+        10,
+        workerCanvas.height / 2
+    );
+
+    workerCtx.rotate(-Math.PI / 2);
+
+    workerCtx.textAlign = "center";
+
+    workerCtx.fillText(
+        "Workers",
+        0,
+        0
+    );
+
+    workerCtx.restore();
 }
 
 function renderNightAnalysis(result) {
@@ -846,7 +1110,7 @@ function renderNightAnalysis(result) {
             fontSize: "12px",
             borderRadius: "10px",
             zIndex: "99999",
-            height: "420px",
+            height: "340px",
             overflow: "hidden",
         });
 
@@ -935,7 +1199,6 @@ function renderNightAnalysis(result) {
                                             | Fuel: ${Math.round(city.fuel)}
                                             | Upkeep: ${Math.round(city.upkeep)}
                                             | Survival: ${city.survivalTurns.toFixed(1)} turns
-                                            | ${city.status}
                                         </div>
                                     `).join("")
                             }
@@ -1004,7 +1267,7 @@ function renderInactiveWorkerAnalysis(result) {
 
             zIndex: "99999",
 
-            height: "360px",
+            height: "280px",
             overflow: "hidden",
         });
 
@@ -1039,7 +1302,7 @@ function renderInactiveWorkerAnalysis(result) {
         return `
             <div style="margin-bottom: 18px;">
                 <h3 style="margin-bottom: 8px;">
-                    Team ${team}
+                    Team ${team} (${sortedWorkers.length})
                 </h3>
 
                 ${
@@ -1088,7 +1351,7 @@ function renderInactiveWorkerAnalysis(result) {
         <div
             style="
                 padding: 16px;
-                height: 290px;
+                height: 210px;
                 overflow-y: auto;
             "
         >
